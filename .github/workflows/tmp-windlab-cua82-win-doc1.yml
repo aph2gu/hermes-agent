@@ -1,0 +1,103 @@
+name: tmp windlab standard-v1 windows A/B/C DOCTOR (cua82-win-doc1, temporary)
+
+# Disposable probe: fires only on pushes to this throwaway branch. No secrets, no models, read-only token.
+# Each arm = exact commit + the exact TryCUA archive pinned by that arm's pm/lock.json (sha256 + version verified).
+on:
+  push:
+    branches: ['tmp/windlab-cua82-win-doc1']
+
+permissions:
+  contents: read
+
+jobs:
+  doctor:
+    name: Doctor (${{ matrix.arm }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"arm": "A", "sha": "24acad4b60753164da78145c6f9384fdf3096e75", "lock_src": "commit", "lock_sha256": "3e9e293bb0a9d41eb35c23d47ce26be558c68aa361e93f8bade57caed1498834", "drv_version": "0.76.3", "drv_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.76.3/cua-driver-rs-0.76.3-windows-x86_64-binary.zip", "drv_sha256": "be2aee04a0cb2b9167910f1a34e5a42c7d01d6493dd3123de315cd63ad0899a4"}, {"arm": "B", "sha": "ad12283a859f0df2fa31fe40b8bf1ca76bea2938", "lock_src": "commit", "lock_sha256": "d954534bd391234fc22029daa8072af46b36d67860541c956515ab3f0e6181c8", "drv_version": "0.82.1", "drv_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-windows-x86_64-binary.zip", "drv_sha256": "3ce6a9f4efb1c27e9dedda8d80755b294a1d8bcad2e854b58eda574f8c176b82"}]
+    steps:
+      - name: Checkout exact SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Checkout probe tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: wl
+          sparse-checkout: .github/windlab
+          persist-credentials: false
+      - name: Platform facts, exact checkout, unchanged harness
+        id: facts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
+          echo "arm=${{ matrix.arm }} expected=${{ matrix.sha }} checked_out=$(git rev-parse HEAD) tracked_changes=$(git status --porcelain --untracked-files=no | wc -l)"
+          git status --porcelain --untracked-files=no | head -5  # informational (Windows eol); HEAD equality is the gate
+          # Original probes/graders/fixtures, byte-identical up to Windows checkout line endings (CRLF->LF).
+          python -c "import hashlib,pathlib,sys;r=pathlib.Path('wl/.github/windlab');m=(r/'harness.sha256').read_text().splitlines();bad=[f for h,f in (l.split('  ',1) for l in m) if hashlib.sha256((r/f).read_bytes().replace(b'\r\n',b'\n')).hexdigest()!=h];print('harness files verified',len(m)-len(bad),'/',len(m),'mismatch',bad);sys.exit(1 if bad else 0)"
+          cmd //c ver || true; powershell -c "Add-Type -A System.Windows.Forms; [System.Windows.Forms.Screen]::AllScreens | Format-List; [Environment]::UserInteractive" || true
+      - name: Set up locked Python
+        uses: ./.github/actions/setup-pm
+        with:
+          packages: 'ripgrep'
+          extras: '["all"]'
+          test-environment: 'true'
+      - name: Install the arm's exact pm/lock.json TryCUA driver archive (hash + version verified)
+        if: ${{ !cancelled() && steps.facts.outcome == 'success' }}
+        id: driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          F="$RUNNER_TEMP/arm-facts.txt"; L="wl/.github/windlab/locks/${{ matrix.arm }}.lock.json"
+          lk=$(sha256sum "$L" | cut -d' ' -f1); co=$(sha256sum pm/lock.json | cut -d' ' -f1)
+          echo "arm=${{ matrix.arm }} sha=$(git rev-parse HEAD) lock_src=${{ matrix.lock_src }} shipped_lock=$lk expected_lock=${{ matrix.lock_sha256 }} checkout_lock=$co" | tee "$F"
+          test "$lk" = "${{ matrix.lock_sha256 }}"
+          if [ "${{ matrix.lock_src }}" = commit ]; then test "$co" = "$lk"; fi
+          read url sha ver < <(python -c "import json,sys;d=json.load(open(sys.argv[1]))['packages']['cua-driver'];a=d['artifacts']['win32-x64'];print(a['url'],a['sha256'],d['version'])" "$L" | tr -d '\r')
+          echo "lock driver: version=$ver url=$url sha256=$sha" | tee -a "$F"
+          test "$url" = "${{ matrix.drv_url }}"; test "$sha" = "${{ matrix.drv_sha256 }}"; test "$ver" = "${{ matrix.drv_version }}"
+          case "$url" in *"-v$ver/"*"-$ver-"*) ;; *) echo "archive url does not carry version $ver" >&2; exit 1;; esac
+          curl -fsSL -o "$RUNNER_TEMP/cua.zip" "$url"
+          echo "$sha  $RUNNER_TEMP/cua.zip" | sha256sum -c - | tee -a "$F"
+          mkdir -p "$RUNNER_TEMP/cua" && powershell -NoProfile -c "Expand-Archive -Path '$(cygpath -w "$RUNNER_TEMP/cua.zip")' -DestinationPath '$(cygpath -w "$RUNNER_TEMP/cua")'"
+          exe=$(find "$RUNNER_TEMP/cua" -maxdepth 3 -type f -iname 'cua-driver.exe' | head -1)
+          test -n "$exe"; echo "exe_sha256=$(sha256sum < "$exe" | cut -d" " -f1) exe=$exe" | tee -a "$F"
+          out=$("$exe" --version | tr -d '\r'); echo "driver --version: $out" | tee -a "$F"
+          test "$out" = "cua-driver $ver"
+          echo "exe=$(cygpath -w "$exe")" >> "$GITHUB_OUTPUT"
+      - name: Bare cua-driver MCP (no Hermes code) - --version, manifest, doctor CLI, initialize, tools/list, health_report
+        if: ${{ !cancelled() && steps.driver.outcome == 'success' }}
+        shell: bash
+        env:
+          EXE: ${{ steps.driver.outputs.exe }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/doctor"
+          timeout 300 python wl/.github/windlab/bare_mcp.py "$EXE" "$RUNNER_TEMP/doctor" 2>&1 | tee "$RUNNER_TEMP/doctor/bare-stdout.txt" || echo "bare rc=$?"
+      - name: Hermes computer-use doctor (CLI, --json and text) on the same verified binary
+        if: ${{ !cancelled() && steps.driver.outcome == 'success' }}
+        shell: bash
+        env:
+          HERMES_CUA_DRIVER_CMD: ${{ steps.driver.outputs.exe }}
+        run: |
+          export HERMES_HOME="$RUNNER_TEMP/hermes-home-doctor"; mkdir -p "$HERMES_HOME" "$RUNNER_TEMP/doctor"
+          printf 'computer_use:\n  backend: cua\n' > "$HERMES_HOME/config.yaml"
+          timeout 300 python -m hermes_cli.main computer-use doctor --json > "$RUNNER_TEMP/doctor/hermes-doctor.json" 2> "$RUNNER_TEMP/doctor/hermes-doctor-json.err"; echo "HERMESDOCTOR json rc=$?"
+          timeout 300 python -m hermes_cli.main computer-use doctor > "$RUNNER_TEMP/doctor/hermes-doctor.txt" 2>&1; echo "HERMESDOCTOR text rc=$?"
+          cat "$RUNNER_TEMP/doctor/hermes-doctor.txt"; tail -5 "$RUNNER_TEMP/doctor/hermes-doctor-json.err"
+          python -c "import json,sys;d=json.load(open(sys.argv[1],encoding='utf-8'));print('HERMESDOCTOR overall',d.get('overall'),'identity',d.get('hermes_identity'));[print('HERMESDOCTOR check',c.get('status'),c.get('name'),str(c.get('message',''))[:160]) for c in d.get('checks') or []]" "$RUNNER_TEMP/doctor/hermes-doctor.json" || true
+      - name: Upload private evidence (downloaded then deleted by fetch.sh)
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windlab-doctor-${{ matrix.arm }}
+          path: |
+            ${{ runner.temp }}/doctor
+            ${{ runner.temp }}/arm-facts.txt
+          retention-days: 1
+          if-no-files-found: warn
