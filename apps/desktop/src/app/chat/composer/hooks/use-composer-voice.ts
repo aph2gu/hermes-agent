@@ -3,6 +3,7 @@ import { computed } from 'nanostores'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { stopPendingFor } from '@/app/session/hooks/use-prompt-actions/stop-turn'
 import { useI18n } from '@/i18n'
 import { chatMessageText, collectUnspokenTurnSpeech, lastTextPartText } from '@/lib/chat-messages'
 import { triggerHaptic } from '@/lib/haptics'
@@ -547,6 +548,7 @@ export function useComposerVoice({
     onReconnect: callAgain,
     onInterrupt,
     onStartFailed: fallBackFromRefusedEngine,
+    stopPending: () => Boolean(sessionId && stopPendingFor(sessionId)),
     onStopWord: () => setVoiceConversationActive(false),
     // A live voice's steer_hermes, marked spoken: its correction row continues the voice turn (and is
     // where the redirected answer starts: live-voice-corrections.ts).

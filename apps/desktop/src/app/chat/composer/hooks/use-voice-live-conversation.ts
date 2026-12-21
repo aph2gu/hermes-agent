@@ -73,6 +73,10 @@ interface VoiceLiveConversationOptions {
   /** Interrupt the in-flight Hermes turn (Stop-button seam). Fired when a new
    *  delegation supersedes one still running. */
   onInterrupt?: () => Promise<void> | void
+  /** A Stop of this chat is waiting for the gateway's answer (stop-turn.ts::stopPendingFor). A
+   *  stopped reply only pauses the voice until it is not; without it, a stop holding for the idle
+   *  settle window counts as confirmed. */
+  stopPending?: () => boolean
   onStopWord?: () => void
   /** Submit a Hermes turn: `text` is the user's last words (the bubble and the
    *  persisted row), `voiceContext` the recent spoken exchange for the model. */
@@ -150,6 +154,7 @@ export function useVoiceLiveConversation({
   pendingResponse,
   consumePendingResponse,
   seedHistory,
+  stopPending,
   turnProgress,
   voicePrompts,
   beforeMicOpen
@@ -297,7 +302,8 @@ export function useVoiceLiveConversation({
     beginSpokenLine,
     pendingResponse,
     consumePendingResponse,
-    seedHistory
+    seedHistory,
+    stopPending
   })
 
   latest.current = {
@@ -316,7 +322,8 @@ export function useVoiceLiveConversation({
     beginSpokenLine,
     pendingResponse,
     consumePendingResponse,
-    seedHistory
+    seedHistory,
+    stopPending
   }
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
@@ -1044,15 +1051,17 @@ export function useVoiceLiveConversation({
       return true
     }
 
-    /** The user stopped the turn from the chat (Desktop Stop): nothing more of its answer is said
-     *  and nothing is retried. Delivery pauses at once (hand-off records, retry timer and queued
-     *  speech go); once the stop holds (the turn stays idle) the ledger and the delegation go too.
-     *  A Stop that fails restores the running turn, and delivery resumes from what was not said. */
+    /** The user stopped the turn from the chat (Desktop Stop). Delivery pauses, reversibly: every
+     *  hand-off not heard yet (in flight or queued) goes back to unsaid before its record and queued
+     *  speech are dropped, so a refused Stop resumes the reply from what was not heard. Only a
+     *  confirmed stop (the interrupt answered, or the gateway ended the turn interrupted) discards
+     *  the answer and the delegation. */
     const stoppedFromChat = (settled: boolean) => {
+      ledger.unmark(handOffs.unheardSentences())
       cancelReoffer()
       session.dropQueuedSpeech?.()
 
-      if (settled) {
+      if (latest.current.stopPending ? !latest.current.stopPending() : settled) {
         forgetUnsaid()
         latest.current.consumePendingResponse()
         setDelegation(null)

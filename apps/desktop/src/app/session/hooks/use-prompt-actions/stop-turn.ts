@@ -71,6 +71,12 @@ export function beginStop(
   return attempt
 }
 
+/** A Stop of the session is waiting for the gateway's answer: its stopped state may still be rolled
+ *  back (a refusal). The live voice pauses meanwhile and only discards the answer once it is not. */
+export function stopPendingFor(sessionId: string): boolean {
+  return pendingStops.has(sessionId)
+}
+
 /** The session's turn settled (`message.complete`): no Stop still in flight may roll it back, and no
  *  refused Stop's Retry may stop the turn that follows. */
 export function retireStop(sessionId: string): void {

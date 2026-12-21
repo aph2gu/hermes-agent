@@ -174,6 +174,8 @@ it('a finished answer the voice never started reading is offered once more, and 
 
 async function mountCall() {
   const state = { reply: null as null | VoiceReply }
+  // Whether a Stop of the chat is waiting for the gateway's answer (stop-turn.ts::stopPendingFor).
+  const stop = { pending: false }
   const onSubmit = vi.fn()
   const hook = renderHook(({ busy }) =>
     useVoiceLiveConversation({
@@ -184,6 +186,7 @@ async function mountCall() {
       enabled: true,
       onSubmit,
       pendingResponse: () => state.reply,
+      stopPending: () => stop.pending,
       seedHistory: () => []
     }), { initialProps: { busy: false } }
   )
@@ -210,7 +213,7 @@ async function mountCall() {
     await wait(2_000)
   }
 
-  return { answer, handlers, hook, onSubmit, said, session, state, wait }
+  return { answer, handlers, hook, onSubmit, said, session, state, stop, wait }
 }
 
 it('a retry waiting for quiet is dropped once the original reading starts late, by audio or by transcript alone', async () => {
@@ -289,7 +292,7 @@ it('a retry waiting for quiet is dropped once the original reading starts late, 
 })
 
 it('every hand-off gets its own retry, and the next request hears of every sentence not heard', async () => {
-  const { answer, handlers, hook, onSubmit, said, session, state, wait } = await mountCall()
+  const { answer, handlers, hook, onSubmit, said, session, state, stop, wait } = await mountCall()
   const lisbon = 'Lisbon is 14 degrees and clear.'
   const rome = 'Rome is 20 degrees.'
 
@@ -360,6 +363,7 @@ it('every hand-off gets its own retry, and the next request hears of every sente
   expect(said('d4')).toEqual([['d4', 'Task one is open.']])
 
   // A follow-up spoken during the Stop pause is not told the cancelled answer was "not heard".
+  stop.pending = true
   act(() => {
     void handlers.onDelegation('d4b', [{ endMs: 46, speaker: 'user', startMs: 45, text: 'list my chores' }])
   })
@@ -375,9 +379,12 @@ it('every hand-off gets its own retry, and the next request hears of every sente
   })
   await wait(400)
   expect(String(onSubmit.mock.calls.at(-1)?.[1])).not.toContain('Not heard yet')
+  stop.pending = false
 
   // A Stop that fails: the chat marks the reply stopped, then restores the running turn. Delivery
-  // pauses meanwhile and resumes from what was not said, without repeating what was.
+  // pauses meanwhile: the hand-off not heard yet (queued behind the reading the voice started) goes
+  // back to unsaid, so the resumed reply says it, and what was heard is not repeated.
+  stop.pending = true
   act(() => {
     void handlers.onDelegation('d5', [{ endMs: 51, speaker: 'user', startMs: 50, text: 'list my notes' }])
   })
@@ -385,7 +392,10 @@ it('every hand-off gets its own retry, and the next request hears of every sente
   await wait(3_000)
   state.reply = voiceReply(true, ['a-50', 'Note one is short. Note two'])
   await wait(400)
-  state.reply = { ...voiceReply(false, ['a-50', 'Note one is short. Note two']), stopped: true }
+  act(() => handlers.onSpeechHeard?.(idOf(session.speak, 'Note one is short.')))
+  state.reply = voiceReply(true, ['a-50', 'Note one is short. Note two is long. Note'])
+  await wait(400)
+  state.reply = { ...voiceReply(false, ['a-50', 'Note one is short. Note two is long. Note']), stopped: true }
   hook.rerender({ busy: false })
   await wait(400)
   state.reply = voiceReply(true, ['a-50', 'Note one is short. Note two is long. Note'])
@@ -397,7 +407,33 @@ it('every hand-off gets its own retry, and the next request hears of every sente
   expect(said('d5').flatMap(([, text]) => String(text).split(/(?<=\.) /))).toEqual([
     'Note one is short.',
     'Note two is long.',
+    'Note two is long.',
     'Note three is new.'
+  ])
+
+  // A Stop refused after the idle settle window: still only a pause, so delivery resumes.
+  act(() => {
+    void handlers.onDelegation('d6', [{ endMs: 61, speaker: 'user', startMs: 60, text: 'list my books' }])
+  })
+  hook.rerender({ busy: true })
+  await wait(3_000)
+  state.reply = voiceReply(true, ['a-60', 'Book one is long. Book two'])
+  await wait(400)
+  state.reply = { ...voiceReply(false, ['a-60', 'Book one is long. Book two']), stopped: true }
+  hook.rerender({ busy: false })
+  await wait(2_500)
+  state.reply = voiceReply(true, ['a-60', 'Book one is long. Book two is short. Book'])
+  hook.rerender({ busy: true })
+  await wait(400)
+  state.reply = voiceReply(false, ['a-60', 'Book one is long. Book two is short. Book three is new.'])
+  hook.rerender({ busy: false })
+  stop.pending = false
+  await wait(4_000)
+  expect(said('d6').flatMap(([, text]) => String(text).split(/(?<=\.) /))).toEqual([
+    'Book one is long.',
+    'Book one is long.',
+    'Book two is short.',
+    'Book three is new.'
   ])
 })
 

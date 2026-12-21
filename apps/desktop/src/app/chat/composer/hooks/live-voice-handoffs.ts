@@ -80,6 +80,14 @@ export class LiveHandOffs {
     return this.records.some(record => record.state === 'handed')
   }
 
+  /** The ledger sentences of every hand-off not heard yet (in flight, queued, or timed out and not
+   *  un-marked already): a paused reply puts them back to unsaid. */
+  unheardSentences(): string[] {
+    return this.records.flatMap(record =>
+      record.state === 'handed' || (record.state === 'unheard' && !record.unmarked) ? record.sentences : []
+    )
+  }
+
   /** The waiting hand-offs were heard after all (their reading started late). */
   heardLate(): HandOff[] {
     const late = this.waiting()
