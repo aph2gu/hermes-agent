@@ -1,0 +1,323 @@
+name: tmp windlab standard-v1 windows A/B/C (cua82-win-b1, temporary)
+
+# Disposable probe: fires only on pushes to this throwaway branch. No secrets, no models, read-only token.
+# Each arm = exact commit + the exact TryCUA archive pinned by that arm's pm/lock.json (sha256 + version verified).
+on:
+  push:
+    branches: ['tmp/windlab-cua82-win-b1']
+
+permissions:
+  contents: read
+
+jobs:
+  frozen:
+    name: Frozen71 (${{ matrix.arm }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"arm": "B", "sha": "ad12283a859f0df2fa31fe40b8bf1ca76bea2938", "lock_src": "commit", "lock_sha256": "d954534bd391234fc22029daa8072af46b36d67860541c956515ab3f0e6181c8", "drv_version": "0.82.1", "drv_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-windows-x86_64-binary.zip", "drv_sha256": "3ce6a9f4efb1c27e9dedda8d80755b294a1d8bcad2e854b58eda574f8c176b82"}]
+    steps:
+      - name: Checkout exact SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Checkout probe tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: wl
+          sparse-checkout: .github/windlab
+          persist-credentials: false
+      - name: Platform facts, exact checkout, unchanged harness
+        id: facts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
+          echo "arm=${{ matrix.arm }} expected=${{ matrix.sha }} checked_out=$(git rev-parse HEAD) tracked_changes=$(git status --porcelain --untracked-files=no | wc -l)"
+          git status --porcelain --untracked-files=no | head -5  # informational (Windows eol); HEAD equality is the gate
+          # Original probes/graders/fixtures, byte-identical up to Windows checkout line endings (CRLF->LF).
+          python -c "import hashlib,pathlib,sys;r=pathlib.Path('wl/.github/windlab');m=(r/'harness.sha256').read_text().splitlines();bad=[f for h,f in (l.split('  ',1) for l in m) if hashlib.sha256((r/f).read_bytes().replace(b'\r\n',b'\n')).hexdigest()!=h];print('harness files verified',len(m)-len(bad),'/',len(m),'mismatch',bad);sys.exit(1 if bad else 0)"
+          cmd //c ver || true; powershell -c "Add-Type -A System.Windows.Forms; [System.Windows.Forms.Screen]::AllScreens | Format-List; [Environment]::UserInteractive" || true
+      - name: Set up locked Python
+        uses: ./.github/actions/setup-pm
+        with:
+          packages: 'ripgrep'
+          extras: '["all"]'
+          test-environment: 'true'
+      - name: Unit tests (window_elements incl. platforms, program)
+        shell: bash
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/probe"
+          python -m pytest -p no:cacheprovider -o addopts= -q -rA tests/tools/test_computer_use_window_elements.py 2>&1 | tee "$RUNNER_TEMP/probe/pytest-window-elements.txt" | tail -8; rc1=${PIPESTATUS[0]}
+          python -m pytest -p no:cacheprovider -o addopts= -q -rA -m platforms tests/tools/test_computer_use_window_elements.py 2>&1 | tee "$RUNNER_TEMP/probe/pytest-window-elements-platforms.txt" | tail -8; rc2=${PIPESTATUS[0]}
+          python -m pytest -p no:cacheprovider -o addopts= -q -rA tests/tools/test_computer_use_program.py 2>&1 | tee "$RUNNER_TEMP/probe/pytest-program.txt" | tail -12; rc3=${PIPESTATUS[0]}
+          python -m pytest -p no:cacheprovider -o addopts= -q -rA tests/tools/test_computer_use_element_tokens.py 2>&1 | tee "$RUNNER_TEMP/probe/pytest-element-tokens.txt" | tail -8; rc4=${PIPESTATUS[0]}
+          echo "rc_window_elements=$rc1 rc_platforms=$rc2 rc_program=$rc3 rc_element_tokens=$rc4" | tee "$RUNNER_TEMP/probe/pytest-rc.txt"
+          [ "$rc1$rc2$rc3$rc4" = "0000" ]
+      - name: Install the arm's exact pm/lock.json TryCUA driver archive (hash + version verified)
+        if: ${{ !cancelled() && steps.facts.outcome == 'success' }}
+        id: driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          F="$RUNNER_TEMP/arm-facts.txt"; L="wl/.github/windlab/locks/${{ matrix.arm }}.lock.json"
+          lk=$(sha256sum "$L" | cut -d' ' -f1); co=$(sha256sum pm/lock.json | cut -d' ' -f1)
+          echo "arm=${{ matrix.arm }} sha=$(git rev-parse HEAD) lock_src=${{ matrix.lock_src }} shipped_lock=$lk expected_lock=${{ matrix.lock_sha256 }} checkout_lock=$co" | tee "$F"
+          test "$lk" = "${{ matrix.lock_sha256 }}"
+          if [ "${{ matrix.lock_src }}" = commit ]; then test "$co" = "$lk"; fi
+          read url sha ver < <(python -c "import json,sys;d=json.load(open(sys.argv[1]))['packages']['cua-driver'];a=d['artifacts']['win32-x64'];print(a['url'],a['sha256'],d['version'])" "$L" | tr -d '\r')
+          echo "lock driver: version=$ver url=$url sha256=$sha" | tee -a "$F"
+          test "$url" = "${{ matrix.drv_url }}"; test "$sha" = "${{ matrix.drv_sha256 }}"; test "$ver" = "${{ matrix.drv_version }}"
+          case "$url" in *"-v$ver/"*"-$ver-"*) ;; *) echo "archive url does not carry version $ver" >&2; exit 1;; esac
+          curl -fsSL -o "$RUNNER_TEMP/cua.zip" "$url"
+          echo "$sha  $RUNNER_TEMP/cua.zip" | sha256sum -c - | tee -a "$F"
+          mkdir -p "$RUNNER_TEMP/cua" && powershell -NoProfile -c "Expand-Archive -Path '$(cygpath -w "$RUNNER_TEMP/cua.zip")' -DestinationPath '$(cygpath -w "$RUNNER_TEMP/cua")'"
+          exe=$(find "$RUNNER_TEMP/cua" -maxdepth 3 -type f -iname 'cua-driver.exe' | head -1)
+          test -n "$exe"; echo "exe_sha256=$(sha256sum < "$exe" | cut -d" " -f1) exe=$exe" | tee -a "$F"
+          out=$("$exe" --version | tr -d '\r'); echo "driver --version: $out" | tee -a "$F"
+          test "$out" = "cua-driver $ver"
+          echo "exe=$(cygpath -w "$exe")" >> "$GITHUB_OUTPUT"
+      - name: Build and launch Win32 synthetic fixtures
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $csc="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"; $T=$env:RUNNER_TEMP; $S="wl\.github\windlab"
+          & $csc /nologo /target:winexe /out:"$T\AlphaApp.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll "$S\Fixture.cs"
+          Copy-Item "$T\AlphaApp.exe" "$T\BravoApp.exe"
+          & $csc /nologo /target:winexe /out:"$T\LongApp.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll "$S\Big.cs"
+          Copy-Item "$T\LongApp.exe" "$T\ManyApp.exe"
+          & $csc /nologo /target:winexe /out:"$T\ExtApp.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll "$S\Ext.cs"
+          Copy-Item "$T\ExtApp.exe" "$T\GammaApp.exe"
+          Copy-Item "$T\ExtApp.exe" "$T\DeltaApp.exe"
+          $env:FIXTURE_LOG="$T\fixture.log"
+          $env:REC_DIR="$T\rec"; Start-Process powershell -WindowStyle Hidden -ArgumentList "-NoProfile","-ExecutionPolicy","Bypass","-File","$S\recorder.ps1"
+          Start-Process "$T\AlphaApp.exe" -ArgumentList Alpha; Start-Sleep 2
+          Start-Process "$T\BravoApp.exe" -ArgumentList Bravo
+          Start-Sleep 4; Get-Content $env:FIXTURE_LOG
+      - name: Live probe - foreground/keyboard/multi-window/modal (22 checks)
+        if: ${{ !cancelled() && steps.driver.outcome == 'success' }}
+        shell: bash
+        env:
+          HERMES_CUA_DRIVER_CMD: ${{ steps.driver.outputs.exe }}
+          FIXTURE_LOG: ${{ runner.temp }}\fixture.log
+          PROBE_OUT: ${{ runner.temp }}\probe
+          HERMES_YOLO_MODE: '1'
+        run: |
+          export HERMES_HOME="$RUNNER_TEMP/hermes-home"; mkdir -p "$HERMES_HOME"
+          printf 'computer_use:\n  backend: cua\n' > "$HERMES_HOME/config.yaml"
+          timeout 600 python wl/.github/windlab/probe.py > "$RUNNER_TEMP/probe/probe-stdout.txt" 2>&1 || echo "probe rc=$?"
+          tail -3 "$RUNNER_TEMP/probe/probe-stdout.txt"
+      - name: Grade grade.py (fails the job on any failed check)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          FIXTURE_LOG: ${{ runner.temp }}\fixture.log
+          PROBE_OUT: ${{ runner.temp }}\probe
+        run: python wl/.github/windlab/grade.py
+      - name: Live probe - capture_for_press partial/capped tree (8 checks)
+        if: ${{ !cancelled() && steps.driver.outcome == 'success' }}
+        shell: bash
+        env:
+          HERMES_CUA_DRIVER_CMD: ${{ steps.driver.outputs.exe }}
+          FIXTURE_LOG: ${{ runner.temp }}\fixture.log
+          PROBE_OUT: ${{ runner.temp }}\probe_cap
+          HERMES_YOLO_MODE: '1'
+        run: |
+          powershell -NoProfile -c "Start-Process '$(cygpath -w "$RUNNER_TEMP/LongApp.exe")' -ArgumentList Long; Start-Sleep 2; Start-Process '$(cygpath -w "$RUNNER_TEMP/ManyApp.exe")' -ArgumentList Many; Start-Sleep 5"
+          export HERMES_HOME="$RUNNER_TEMP/hermes-home-cap"; mkdir -p "$HERMES_HOME" "$RUNNER_TEMP/probe_cap"
+          printf 'computer_use:\n  backend: cua\n  ax_max_elements: 0\n' > "$HERMES_HOME/config.yaml"
+          timeout 400 python wl/.github/windlab/probe_cap.py > "$RUNNER_TEMP/probe_cap/probe-stdout.txt" 2>&1 || echo "probe_cap rc=$?"
+          powershell -NoProfile -c "Get-Process LongApp,ManyApp -EA SilentlyContinue | Stop-Process -Force"
+      - name: Grade grade_cap.py (fails the job on any failed check)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          FIXTURE_LOG: ${{ runner.temp }}\fixture.log
+          PROBE_OUT: ${{ runner.temp }}\probe_cap
+        run: python wl/.github/windlab/grade_cap.py
+      - name: Launch wait/stale fixtures, loopback web server; install Electron
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        env:
+          FIXTURE_LOG: ${{ runner.temp }}\fixture.log
+        run: |
+          $T=$env:RUNNER_TEMP
+          foreach($m in @(@('WaitReady',20,20),@('WaitPartial',520,20),@('WaitDup',20,250),@('WaitMissing',520,250))){ Start-Process "$T\ExtApp.exe" -ArgumentList $m[0],$m[1],$m[2]; Start-Sleep 1 }
+          Start-Process "$T\GammaApp.exe" -ArgumentList Gamma,280,480
+          Start-Process python -ArgumentList "wl\.github\windlab\web\server.py" -WindowStyle Hidden; Start-Sleep 2
+          $chrome=(Get-Item "C:\Program Files\Google\Chrome\Application\chrome.exe").FullName
+          New-Item -ItemType Directory "$T\el" | Out-Null; Copy-Item wl\.github\windlab\web\electron\main.js "$T\el\"
+          Push-Location "$T\el"; '{"name":"cua9-electron","version":"1.0.0","main":"main.js"}' | Set-Content package.json
+          npm install --no-audit --no-fund --silent electron@33 2>&1 | Select-Object -Last 3; Pop-Location
+          "CHROME_EXE=$chrome" >> $env:GITHUB_ENV
+          "ELECTRON_EXE=$T\el\node_modules\electron\dist\electron.exe" >> $env:GITHUB_ENV
+          "ELECTRON_APP=$T\el" >> $env:GITHUB_ENV
+          Start-Sleep 8; Get-Content $env:FIXTURE_LOG | Select-Object -Last 15
+      - name: Live probe - label wait, modeless, stale source, Chrome->Electron scale
+        if: ${{ !cancelled() && steps.driver.outcome == 'success' }}
+        shell: bash
+        env:
+          HERMES_CUA_DRIVER_CMD: ${{ steps.driver.outputs.exe }}
+          FIXTURE_LOG: ${{ runner.temp }}\fixture.log
+          PROBE_OUT: ${{ runner.temp }}\probe_ext
+          HERMES_YOLO_MODE: '1'
+        run: |
+          export HERMES_HOME="$RUNNER_TEMP/hermes-home-ext"; mkdir -p "$HERMES_HOME" "$RUNNER_TEMP/probe_ext"
+          printf 'computer_use:\n  backend: cua\n' > "$HERMES_HOME/config.yaml"
+          timeout 600 python wl/.github/windlab/probe_ext.py > "$RUNNER_TEMP/probe_ext/probe-stdout.txt" 2>&1 || echo "probe_ext rc=$?"
+      - name: Grade grade_ext.py (fails the job on any failed check)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          FIXTURE_LOG: ${{ runner.temp }}\fixture.log
+          PROBE_OUT: ${{ runner.temp }}\probe_ext
+        run: python wl/.github/windlab/grade_ext.py
+      - name: Live probe - stale element after a move, element-to-pixel, sibling changed by a fg click (10 checks)
+        if: ${{ !cancelled() && steps.driver.outcome == 'success' }}
+        shell: bash
+        env:
+          HERMES_CUA_DRIVER_CMD: ${{ steps.driver.outputs.exe }}
+          FIXTURE_LOG: ${{ runner.temp }}\fixture.log
+          PROBE_OUT: ${{ runner.temp }}\probe_stale
+          HERMES_YOLO_MODE: '1'
+        run: |
+          export HERMES_HOME="$RUNNER_TEMP/hermes-home-stale"; mkdir -p "$HERMES_HOME" "$RUNNER_TEMP/probe_stale"
+          printf 'computer_use:\n  backend: cua\n' > "$HERMES_HOME/config.yaml"
+          timeout 400 python wl/.github/windlab/probe_stale.py > "$RUNNER_TEMP/probe_stale/probe-stdout.txt" 2>&1 || echo "probe_stale rc=$?"
+      - name: Grade grade_stale.py (fails the job on any failed check)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          FIXTURE_LOG: ${{ runner.temp }}\fixture.log
+          PROBE_OUT: ${{ runner.temp }}\probe_stale
+        run: python wl/.github/windlab/grade_stale.py
+      - name: Stop recorder
+        if: always()
+        shell: pwsh
+        run: New-Item -ItemType File -Force "$env:RUNNER_TEMP\rec\stop" | Out-Null; Start-Sleep 2; (Get-ChildItem "$env:RUNNER_TEMP\rec" -Filter *.jpg).Count
+      - name: Upload private evidence (downloaded then deleted by fetch.sh)
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windlab-${{ matrix.arm }}
+          path: |
+            ${{ runner.temp }}/probe
+            ${{ runner.temp }}/probe_cap
+            ${{ runner.temp }}/probe_ext
+            ${{ runner.temp }}/probe_stale
+            ${{ runner.temp }}/arm-facts.txt
+            ${{ runner.temp }}/fixture.log
+            ${{ runner.temp }}/rec
+          retention-days: 1
+          if-no-files-found: warn
+
+  supp:
+    name: Supp13 (${{ matrix.arm }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"arm": "B", "sha": "ad12283a859f0df2fa31fe40b8bf1ca76bea2938", "lock_src": "commit", "lock_sha256": "d954534bd391234fc22029daa8072af46b36d67860541c956515ab3f0e6181c8", "drv_version": "0.82.1", "drv_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-windows-x86_64-binary.zip", "drv_sha256": "3ce6a9f4efb1c27e9dedda8d80755b294a1d8bcad2e854b58eda574f8c176b82"}]
+    steps:
+      - name: Checkout exact SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Checkout probe tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: wl
+          sparse-checkout: .github/windlab
+          persist-credentials: false
+      - name: Platform facts, exact checkout, unchanged harness
+        id: facts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
+          echo "arm=${{ matrix.arm }} expected=${{ matrix.sha }} checked_out=$(git rev-parse HEAD) tracked_changes=$(git status --porcelain --untracked-files=no | wc -l)"
+          git status --porcelain --untracked-files=no | head -5  # informational (Windows eol); HEAD equality is the gate
+          # Original probes/graders/fixtures, byte-identical up to Windows checkout line endings (CRLF->LF).
+          python -c "import hashlib,pathlib,sys;r=pathlib.Path('wl/.github/windlab');m=(r/'harness.sha256').read_text().splitlines();bad=[f for h,f in (l.split('  ',1) for l in m) if hashlib.sha256((r/f).read_bytes().replace(b'\r\n',b'\n')).hexdigest()!=h];print('harness files verified',len(m)-len(bad),'/',len(m),'mismatch',bad);sys.exit(1 if bad else 0)"
+          cmd //c ver || true; powershell -c "Add-Type -A System.Windows.Forms; [System.Windows.Forms.Screen]::AllScreens | Format-List; [Environment]::UserInteractive" || true
+      - name: Set up locked Python
+        uses: ./.github/actions/setup-pm
+        with:
+          packages: 'ripgrep'
+          extras: '["all"]'
+          test-environment: 'true'
+      - name: Install the arm's exact pm/lock.json TryCUA driver archive (hash + version verified)
+        if: ${{ !cancelled() && steps.facts.outcome == 'success' }}
+        id: driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          F="$RUNNER_TEMP/arm-facts.txt"; L="wl/.github/windlab/locks/${{ matrix.arm }}.lock.json"
+          lk=$(sha256sum "$L" | cut -d' ' -f1); co=$(sha256sum pm/lock.json | cut -d' ' -f1)
+          echo "arm=${{ matrix.arm }} sha=$(git rev-parse HEAD) lock_src=${{ matrix.lock_src }} shipped_lock=$lk expected_lock=${{ matrix.lock_sha256 }} checkout_lock=$co" | tee "$F"
+          test "$lk" = "${{ matrix.lock_sha256 }}"
+          if [ "${{ matrix.lock_src }}" = commit ]; then test "$co" = "$lk"; fi
+          read url sha ver < <(python -c "import json,sys;d=json.load(open(sys.argv[1]))['packages']['cua-driver'];a=d['artifacts']['win32-x64'];print(a['url'],a['sha256'],d['version'])" "$L" | tr -d '\r')
+          echo "lock driver: version=$ver url=$url sha256=$sha" | tee -a "$F"
+          test "$url" = "${{ matrix.drv_url }}"; test "$sha" = "${{ matrix.drv_sha256 }}"; test "$ver" = "${{ matrix.drv_version }}"
+          case "$url" in *"-v$ver/"*"-$ver-"*) ;; *) echo "archive url does not carry version $ver" >&2; exit 1;; esac
+          curl -fsSL -o "$RUNNER_TEMP/cua.zip" "$url"
+          echo "$sha  $RUNNER_TEMP/cua.zip" | sha256sum -c - | tee -a "$F"
+          mkdir -p "$RUNNER_TEMP/cua" && powershell -NoProfile -c "Expand-Archive -Path '$(cygpath -w "$RUNNER_TEMP/cua.zip")' -DestinationPath '$(cygpath -w "$RUNNER_TEMP/cua")'"
+          exe=$(find "$RUNNER_TEMP/cua" -maxdepth 3 -type f -iname 'cua-driver.exe' | head -1)
+          test -n "$exe"; echo "exe_sha256=$(sha256sum < "$exe" | cut -d" " -f1) exe=$exe" | tee -a "$F"
+          out=$("$exe" --version | tr -d '\r'); echo "driver --version: $out" | tee -a "$F"
+          test "$out" = "cua-driver $ver"
+          echo "exe=$(cygpath -w "$exe")" >> "$GITHUB_OUTPUT"
+      - name: Build and launch supplemental Omega fixture + recorder
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $csc="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"; $T=$env:RUNNER_TEMP; $S="wl\.github\windlab"
+          & $csc /nologo /target:winexe /out:"$T\OmegaApp.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll "$S\Supp.cs"
+          $env:FIXTURE_LOG="$T\fixture.log"
+          $env:REC_DIR="$T\rec"; Start-Process powershell -WindowStyle Hidden -ArgumentList "-NoProfile","-ExecutionPolicy","Bypass","-File","$S\recorder.ps1"
+          Start-Process "$T\OmegaApp.exe"; Start-Sleep 4; Get-Content $env:FIXTURE_LOG
+      - name: Supplemental probe - offscreen after sibling refresh, same-field edit/click/write
+        if: ${{ !cancelled() && steps.driver.outcome == 'success' }}
+        shell: bash
+        env:
+          HERMES_CUA_DRIVER_CMD: ${{ steps.driver.outputs.exe }}
+          FIXTURE_LOG: ${{ runner.temp }}\fixture.log
+          PROBE_OUT: ${{ runner.temp }}\probe_supp
+          HERMES_YOLO_MODE: '1'
+        run: |
+          export HERMES_HOME="$RUNNER_TEMP/hermes-home-supp"; mkdir -p "$HERMES_HOME" "$RUNNER_TEMP/probe_supp"
+          printf 'computer_use:\n  backend: cua\n' > "$HERMES_HOME/config.yaml"
+          timeout 400 python wl/.github/windlab/probe_supp.py > "$RUNNER_TEMP/probe_supp/probe-stdout.txt" 2>&1 || echo "probe_supp rc=$?"
+      - name: Grade grade_supp.py (fails the job on any FAIL; NA is reported, never a pass)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          FIXTURE_LOG: ${{ runner.temp }}\fixture.log
+          PROBE_OUT: ${{ runner.temp }}\probe_supp
+        run: python wl/.github/windlab/grade_supp.py
+      - name: Stop recorder
+        if: always()
+        shell: pwsh
+        run: New-Item -ItemType File -Force "$env:RUNNER_TEMP\rec\stop" | Out-Null; Start-Sleep 2; (Get-ChildItem "$env:RUNNER_TEMP\rec" -Filter *.jpg).Count
+      - name: Upload private evidence (downloaded then deleted by fetch.sh)
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windlab-supp-${{ matrix.arm }}
+          path: |
+            ${{ runner.temp }}/probe_supp
+            ${{ runner.temp }}/arm-facts.txt
+            ${{ runner.temp }}/fixture.log
+            ${{ runner.temp }}/rec
+          retention-days: 1
+          if-no-files-found: warn
