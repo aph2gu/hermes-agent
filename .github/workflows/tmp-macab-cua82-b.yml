@@ -1,0 +1,172 @@
+name: tmp macab cua82-b (temporary, disposable)
+
+# Temporary isolated probe for ONE arm. Runs only on pushes to its own throwaway branch.
+# Rendered by run_arm.sh; never commit this to a default branch.
+on:
+  push:
+    branches: ['tmp/macab-cua82-b']
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: macOS ${{ matrix.lane }} ${{ matrix.group }}
+    runs-on: blacksmith-12vcpu-macos-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"lane": "armB", "sha": "ad12283a859f0df2fa31fe40b8bf1ca76bea2938", "group": "perm", "cases": "perm", "unit": true, "lock_file_sha256": "d954534bd391234fc22029daa8072af46b36d67860541c956515ab3f0e6181c8", "driver_version": "0.82.1", "driver_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-darwin-universal.tar.gz", "driver_sha256": "586c628a976251254a5373b388fd96b660208191a82d685d36b9245a4ff4a260"}, {"lane": "armB", "sha": "ad12283a859f0df2fa31fe40b8bf1ca76bea2938", "group": "orig-a", "cases": "named element missing_press duplicate_press", "unit": false, "lock_file_sha256": "d954534bd391234fc22029daa8072af46b36d67860541c956515ab3f0e6181c8", "driver_version": "0.82.1", "driver_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-darwin-universal.tar.gz", "driver_sha256": "586c628a976251254a5373b388fd96b660208191a82d685d36b9245a4ff4a260"}, {"lane": "armB", "sha": "ad12283a859f0df2fa31fe40b8bf1ca76bea2938", "group": "orig-b", "cases": "long_press long_missing typing", "unit": false, "lock_file_sha256": "d954534bd391234fc22029daa8072af46b36d67860541c956515ab3f0e6181c8", "driver_version": "0.82.1", "driver_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-darwin-universal.tar.gz", "driver_sha256": "586c628a976251254a5373b388fd96b660208191a82d685d36b9245a4ff4a260"}, {"lane": "armB", "sha": "ad12283a859f0df2fa31fe40b8bf1ca76bea2938", "group": "wait-a", "cases": "ready missing partial", "unit": false, "lock_file_sha256": "d954534bd391234fc22029daa8072af46b36d67860541c956515ab3f0e6181c8", "driver_version": "0.82.1", "driver_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-darwin-universal.tar.gz", "driver_sha256": "586c628a976251254a5373b388fd96b660208191a82d685d36b9245a4ff4a260"}, {"lane": "armB", "sha": "ad12283a859f0df2fa31fe40b8bf1ca76bea2938", "group": "wait-b", "cases": "duplicate renamed plain", "unit": false, "lock_file_sha256": "d954534bd391234fc22029daa8072af46b36d67860541c956515ab3f0e6181c8", "driver_version": "0.82.1", "driver_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-darwin-universal.tar.gz", "driver_sha256": "586c628a976251254a5373b388fd96b660208191a82d685d36b9245a4ff4a260"}, {"lane": "armB", "sha": "ad12283a859f0df2fa31fe40b8bf1ca76bea2938", "group": "supp", "cases": "edit_click_write edit_click_write_fg", "unit": false, "lock_file_sha256": "d954534bd391234fc22029daa8072af46b36d67860541c956515ab3f0e6181c8", "driver_version": "0.82.1", "driver_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-darwin-universal.tar.gz", "driver_sha256": "586c628a976251254a5373b388fd96b660208191a82d685d36b9245a4ff4a260"}, {"lane": "armB", "sha": "ad12283a859f0df2fa31fe40b8bf1ca76bea2938", "group": "doctor", "cases": "", "unit": false, "lock_file_sha256": "d954534bd391234fc22029daa8072af46b36d67860541c956515ab3f0e6181c8", "driver_version": "0.82.1", "driver_url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-darwin-universal.tar.gz", "driver_sha256": "586c628a976251254a5373b388fd96b660208191a82d685d36b9245a4ff4a260"}]
+    env:
+      PR_SHA: ${{ matrix.sha }}
+      EXP_LOCK_FILE_SHA256: ${{ matrix.lock_file_sha256 }}
+      EXP_DRIVER_VERSION: ${{ matrix.driver_version }}
+      EXP_DRIVER_URL: ${{ matrix.driver_url }}
+      EXP_DRIVER_SHA256: ${{ matrix.driver_sha256 }}
+    steps:
+      - name: Checkout exact SHA
+        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - name: Checkout probe tooling
+        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          path: macabtool
+          sparse-checkout: .github/macab
+          persist-credentials: false
+      - name: Platform facts and checkout assertions
+        run: |
+          set -euo pipefail
+          echo "ARM_HEAD $(git rev-parse HEAD) expected $PR_SHA"
+          test "$(git rev-parse HEAD)" = "$PR_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          echo "TOOL_HEAD $(git -C macabtool rev-parse HEAD) expected $GITHUB_SHA"
+          test "$(git -C macabtool rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "checkout_ok"
+          sw_vers; uname -m; system_profiler SPDisplaysDataType | grep -i -E 'resolution' || true
+      - name: Lock assertions (this arm's own pm/lock.json)
+        run: |
+          set -euo pipefail
+          got=$(shasum -a 256 pm/lock.json | cut -d' ' -f1)
+          echo "LOCK_FILE_SHA256 $got expected $EXP_LOCK_FILE_SHA256"; test "$got" = "$EXP_LOCK_FILE_SHA256"
+          read ver url sha < <(python3 -c "import json;d=json.load(open('pm/lock.json'))['packages']['cua-driver']
+          a=d['artifacts']['darwin-arm64'];print(d['version'],a['url'],a['sha256'])")
+          echo "LOCK_DRIVER $ver $url $sha"
+          test "$ver" = "$EXP_DRIVER_VERSION"; test "$url" = "$EXP_DRIVER_URL"; test "$sha" = "$EXP_DRIVER_SHA256"
+          echo "lock_ok"
+      - name: Set up locked Python
+        uses: ./.github/actions/setup-pm
+        with:
+          packages: 'ripgrep'
+          extras: '["all"]'
+          test-environment: 'true'
+      - name: Unit tests on this SHA
+        if: matrix.unit
+        run: |
+          set +e
+          files=""
+          for f in tests/tools/test_computer_use_program.py tests/tools/test_computer_use_notebook.py tests/tools/test_computer_use_observation.py tests/tools/test_computer_use_run_steps.py tests/tools/test_computer_use_entry.py tests/tools/test_computer_use_gestures.py tests/tools/test_computer_use_window_elements.py tests/tools/test_computer_use_element_tokens.py tests/tools/test_computer_use_cua_0_9.py tests/tools/test_computer_use_delivery_ladder.py; do if [ -f "$f" ]; then files="$files $f"; else echo "absent at this SHA: $f"; fi; done
+          python -m pytest -q -p no:cacheprovider -o addopts= $files 2>&1 | tail -25
+          echo "rc_tests=${PIPESTATUS[0]}"
+      - name: Install pinned TryCUA driver (exact locked archive)
+        id: driver
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/cua.tgz" "$EXP_DRIVER_URL"
+          echo "$EXP_DRIVER_SHA256  $RUNNER_TEMP/cua.tgz" | shasum -a 256 -c -
+          echo "archive_sha_ok"
+          mkdir -p "$RUNNER_TEMP/cua" && tar -xzf "$RUNNER_TEMP/cua.tgz" -C "$RUNNER_TEMP/cua"
+          root=$(find "$RUNNER_TEMP/cua" -mindepth 1 -maxdepth 1 -type d | head -1)
+          app="$root/CuaDriver.app"
+          test -x "$root/cua-driver"; test -d "$app"
+          appver=$(defaults read "$app/Contents/Info" CFBundleShortVersionString)
+          appid=$(defaults read "$app/Contents/Info" CFBundleIdentifier)
+          echo "ARCHIVE_APP $appid $appver"; test "$appver" = "$EXP_DRIVER_VERSION"; test "$appid" = com.trycua.driver
+          if [ "${{ matrix.group }}" = perm ]; then
+            # Stock install shape (signed app in /Applications) so production spawns it under its own
+            # com.trycua.driver identity. Nothing is granted; TCC is never edited.
+            sudo rm -rf /Applications/CuaDriver.app; sudo cp -R "$app" /Applications/
+            codesign --verify --strict --verbose=2 /Applications/CuaDriver.app && echo codesign_ok
+            test "$(defaults read /Applications/CuaDriver.app/Contents/Info CFBundleShortVersionString)" = "$EXP_DRIVER_VERSION"
+            exe="/Applications/CuaDriver.app/Contents/MacOS/$(defaults read /Applications/CuaDriver.app/Contents/Info CFBundleExecutable)"
+          else
+            exe="$root/cua-driver"
+            ls -d /Applications/CuaDriver.app 2>/dev/null || echo "no /Applications/CuaDriver.app (expected for embedded lanes)"
+          fi
+          echo "exe=$exe" >> "$GITHUB_OUTPUT"
+          v=$("$exe" --version)
+          echo "DRIVER_VERSION_OUT $v"; test "$v" = "cua-driver $EXP_DRIVER_VERSION"
+          echo "driver_version_ok"
+      - name: TCC / display preflight (report only, nothing granted)
+        run: |
+          cat > "$RUNNER_TEMP/pre.swift" <<'EOF'
+          import AppKit
+          import ApplicationServices
+          print("screens", NSScreen.screens.map { "\($0.frame)" })
+          print("AXIsProcessTrusted", AXIsProcessTrusted())
+          print("CGPreflightScreenCaptureAccess", CGPreflightScreenCaptureAccess())
+          EOF
+          swiftc -o "$RUNNER_TEMP/pre" "$RUNNER_TEMP/pre.swift" && "$RUNNER_TEMP/pre" || true
+      - name: Build fixtures
+        run: |
+          swiftc -O -o "$RUNNER_TEMP/CUA8Fixture" macabtool/.github/macab/OrigFixture.swift
+          swiftc -O -o "$RUNNER_TEMP/CUAWaitFixture" macabtool/.github/macab/WaitFixture.swift
+          swiftc -O -o "$RUNNER_TEMP/CUAEditFixture" macabtool/.github/macab/EditFixture.swift
+      - name: Live cases (one process each, driver torn down between)
+        env:
+          HERMES_CUA_DRIVER_CMD: ${{ steps.driver.outputs.exe }}
+          ORIG_FIXTURE: ${{ runner.temp }}/CUA8Fixture
+          WAIT_FIXTURE: ${{ runner.temp }}/CUAWaitFixture
+          EDIT_FIXTURE: ${{ runner.temp }}/CUAEditFixture
+          PROBE_OUT: ${{ runner.temp }}/probe
+          HERMES_YOLO_MODE: '1'
+          CASES: ${{ matrix.cases }}
+          GROUP: ${{ matrix.group }}
+        run: |
+          set +e
+          to() { python -c 'import subprocess,sys
+          try: sys.exit(subprocess.run(sys.argv[2:], timeout=int(sys.argv[1])).returncode)
+          except subprocess.TimeoutExpired: sys.exit(124)' "$@"; }
+          teardown() {
+            pkill -f "$HERMES_CUA_DRIVER_CMD" ; pkill -x CuaDriver ; pkill -f "$ORIG_FIXTURE" ; pkill -f "$WAIT_FIXTURE" ; pkill -f "$EDIT_FIXTURE"
+            sleep 2
+            pgrep -fl 'cua-driver|CuaDriver|Fixture' && echo "WARN leftover processes" || echo "teardown clean"
+          }
+          [ "$GROUP" = perm ] && export MACAB_EMBEDDED=0 || export MACAB_EMBEDDED=1
+          for c in $CASES; do
+            for attempt in 1 2; do
+              export HERMES_HOME="$RUNNER_TEMP/hermes-home-$c-$attempt"; mkdir -p "$HERMES_HOME"
+              printf 'computer_use:\n  backend: cua\n' > "$HERMES_HOME/config.yaml"
+              echo "::group::case $c attempt $attempt"
+              to 300 python macabtool/.github/macab/probe.py "$c"; rc=$?
+              echo "::endgroup::"
+              echo "CASE_RC $c attempt=$attempt rc=$rc"
+              [ -d "$PROBE_OUT/$c" ] && mv "$PROBE_OUT/$c" "$PROBE_OUT/$c.attempt$attempt"
+              teardown
+              [ $rc -eq 3 ] || [ $rc -eq 124 ] || break
+            done
+          done
+          ls -la "$PROBE_OUT"
+          du -sh "$PROBE_OUT"
+      - name: Separate doctor / bare-vs-legacy MCP check (unscored, read-only, nothing granted)
+        if: matrix.group == 'doctor'
+        env:
+          HERMES_CUA_DRIVER_CMD: ${{ steps.driver.outputs.exe }}
+          PROBE_OUT: ${{ runner.temp }}/probe
+        run: |
+          set +e
+          export HERMES_HOME="$RUNNER_TEMP/hermes-home-doctor"; mkdir -p "$HERMES_HOME"
+          printf 'computer_use:\n  backend: cua\n' > "$HERMES_HOME/config.yaml"
+          python macabtool/.github/macab/doctor_probe.py; echo "DOCTOR_RC rc=$?"
+          pkill -f "$HERMES_CUA_DRIVER_CMD"; sleep 1
+          pgrep -fl 'cua-driver|CuaDriver' && echo "WARN leftover processes" || echo "teardown clean"
+      - name: Upload private evidence (short retention; downloaded then deleted by run_arm.sh)
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: macab-cua82-b-${{ matrix.lane }}-${{ matrix.group }}
+          path: ${{ runner.temp }}/probe
+          retention-days: 1
+          if-no-files-found: warn
